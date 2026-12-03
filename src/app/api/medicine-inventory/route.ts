@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { ensureInventoryMilligramColumns } from "@/lib/inventory"
+import { ensureInventoryStockMovementTable } from "@/lib/inventory-stock"
 import { logCurrentUserActivity } from "@/lib/activity-log"
+import { getSession } from "@/lib/auth-utils"
 
 function parseMedicinePayload(body: Record<string, unknown>) {
   const recordType = String(body.recordType ?? "medicine").trim()
@@ -41,39 +43,64 @@ export async function POST(request: NextRequest) {
     const payload = parseMedicinePayload(body)
 
     await ensureInventoryMilligramColumns()
+    await ensureInventoryStockMovementTable()
+    const recordedBy = (await getSession())?.name?.trim().slice(0, 150) || null
 
     if (payload.recordType === "product") {
       if (!payload.productName) {
         return NextResponse.json({ success: false, error: "Product name is required" }, { status: 400 })
       }
 
-      await prisma.$executeRaw`
-        INSERT INTO "public"."products" ("product_name", "quantity", "unit_type", "expiration_date", "retail_price", "milligram")
-        VALUES (${payload.productName}, ${payload.pieces}, ${payload.productUnitType}, ${payload.productExpirationDate}, ${payload.retailPrice}, ${payload.milligram})
-      `
+      await prisma.$transaction(async (tx) => {
+        const created = await tx.$queryRaw<Array<{ product_id: bigint }>>`
+          INSERT INTO "public"."products" ("product_name", "quantity", "unit_type", "expiration_date", "retail_price", "milligram")
+          VALUES (${payload.productName}, ${payload.pieces}, ${payload.productUnitType}, ${payload.productExpirationDate}, ${payload.retailPrice}, ${payload.milligram})
+          RETURNING "product_id"
+        `
+
+        if (payload.pieces > 0) {
+          await tx.$executeRaw`
+            INSERT INTO public.inventory_stock_movement
+              (record_type, record_id, movement_type, quantity, balance_after, remarks, recorded_by)
+            VALUES ('product', ${created[0].product_id}, 'stock-in', ${payload.pieces}, ${payload.pieces}, 'Opening stock', ${recordedBy})
+          `
+        }
+      })
 
       await logCurrentUserActivity("Added product", payload.productName, { type: "product" })
       return NextResponse.json({ success: true })
     }
 
-    if (!payload.medicineName || !payload.expiryDate) {
+    if (!payload.medicineName || !(payload.expiryDate instanceof Date) || Number.isNaN(payload.expiryDate.getTime())) {
       return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 })
     }
     const expiryDate = payload.expiryDate
 
-    const created = await prisma.medicine_inventory.create({
-      data: {
-        medicine_name: payload.medicineName,
-        category: payload.category,
-        quantity: payload.quantity,
-        pieces: payload.pieces,
-        expiry_date: expiryDate,
-        unit_price: payload.retailPrice,
-        milligram: payload.milligram,
-        supplier: "",
-        status: payload.status,
-        medicine_image: payload.medicineImage,
-      },
+    const created = await prisma.$transaction(async (tx) => {
+      const medicine = await tx.medicine_inventory.create({
+        data: {
+          medicine_name: payload.medicineName,
+          category: payload.category,
+          quantity: payload.quantity,
+          pieces: payload.pieces,
+          expiry_date: expiryDate,
+          unit_price: payload.retailPrice,
+          milligram: payload.milligram,
+          supplier: "",
+          status: payload.status,
+          medicine_image: payload.medicineImage,
+        },
+      })
+
+      if (payload.pieces > 0) {
+        await tx.$executeRaw`
+          INSERT INTO public.inventory_stock_movement
+            (record_type, record_id, movement_type, quantity, balance_after, remarks, recorded_by)
+          VALUES ('medicine', ${medicine.medicine_id}, 'stock-in', ${payload.pieces}, ${payload.pieces}, 'Opening stock', ${recordedBy})
+        `
+      }
+
+      return medicine
     })
 
     await logCurrentUserActivity("Added medicine", payload.medicineName, { type: "medicine", id: created.medicine_id })
@@ -91,6 +118,8 @@ export async function PATCH(request: NextRequest) {
     const payload = parseMedicinePayload(body)
 
     await ensureInventoryMilligramColumns()
+    await ensureInventoryStockMovementTable()
+    const recordedBy = (await getSession())?.name?.trim().slice(0, 150) || null
 
     if (payload.recordType === "product") {
       const productId = Number(String(body.id ?? "").replace(/^product-/, ""))
@@ -99,7 +128,11 @@ export async function PATCH(request: NextRequest) {
       }
 
       const expirationDate = payload.productExpirationDate
-      const updated = await prisma.$queryRaw<Array<{ product_id: bigint }>>`
+      const updated = await prisma.$transaction(async (tx) => {
+        const current = await tx.$queryRaw<Array<{ quantity: number }>>`
+          SELECT "quantity" FROM "public"."products" WHERE "product_id" = ${productId} FOR UPDATE
+        `
+        const rows = await tx.$queryRaw<Array<{ product_id: bigint; quantity: number }>>`
         UPDATE "public"."products"
         SET "product_name" = ${payload.productName},
             "quantity" = ${payload.pieces},
@@ -109,9 +142,21 @@ export async function PATCH(request: NextRequest) {
             "milligram" = ${payload.milligram},
             "updated_at" = now()
         WHERE "product_id" = ${productId}
-        RETURNING "product_id"
-      `
-      if (!updated.length) {
+        RETURNING "product_id", "quantity"
+        `
+        if (!rows.length) return null
+
+        const difference = Number(rows[0].quantity) - Number(current[0]?.quantity ?? rows[0].quantity)
+        if (difference !== 0) {
+          await tx.$executeRaw`
+            INSERT INTO public.inventory_stock_movement
+              (record_type, record_id, movement_type, quantity, balance_after, remarks, recorded_by)
+            VALUES ('product', ${productId}, ${difference > 0 ? "stock-in" : "stock-out"}, ${Math.abs(difference)}, ${rows[0].quantity}, 'Stock adjusted during inventory edit', ${recordedBy})
+          `
+        }
+        return rows[0]
+      })
+      if (!updated) {
         return NextResponse.json({ success: false, error: "Product not found" }, { status: 404 })
       }
 
@@ -121,23 +166,39 @@ export async function PATCH(request: NextRequest) {
 
     const id = Number(body.id)
 
-    if (!id || !payload.medicineName || !payload.expiryDate) {
+    if (!id || !payload.medicineName || !(payload.expiryDate instanceof Date) || Number.isNaN(payload.expiryDate.getTime())) {
       return NextResponse.json({ success: false, error: "Missing required fields" }, { status: 400 })
     }
+    const expiryDate = payload.expiryDate
 
-    const updated = await prisma.medicine_inventory.update({
-      where: { medicine_id: id },
-      data: {
-        medicine_name: payload.medicineName,
-        category: payload.category,
-        quantity: payload.quantity,
-        pieces: payload.pieces,
-        expiry_date: payload.expiryDate,
-        unit_price: payload.retailPrice,
-        milligram: payload.milligram,
-        status: payload.status,
-        medicine_image: payload.medicineImage,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const current = await tx.medicine_inventory.findUnique({
+        where: { medicine_id: id },
+        select: { pieces: true },
+      })
+      const medicine = await tx.medicine_inventory.update({
+        where: { medicine_id: id },
+        data: {
+          medicine_name: payload.medicineName,
+          category: payload.category,
+          quantity: payload.quantity,
+          pieces: payload.pieces,
+          expiry_date: expiryDate,
+          unit_price: payload.retailPrice,
+          milligram: payload.milligram,
+          status: payload.status,
+          medicine_image: payload.medicineImage,
+        },
+      })
+      const difference = payload.pieces - Number(current?.pieces ?? payload.pieces)
+      if (current && difference !== 0) {
+        await tx.$executeRaw`
+          INSERT INTO public.inventory_stock_movement
+            (record_type, record_id, movement_type, quantity, balance_after, remarks, recorded_by)
+          VALUES ('medicine', ${id}, ${difference > 0 ? "stock-in" : "stock-out"}, ${Math.abs(difference)}, ${payload.pieces}, 'Stock adjusted during inventory edit', ${recordedBy})
+        `
+      }
+      return medicine
     })
 
     await logCurrentUserActivity("Updated medicine", payload.medicineName, { type: "medicine", id })

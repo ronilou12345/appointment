@@ -3,6 +3,7 @@ import prisma from "@/lib/prisma"
 import { logCurrentUserActivity } from "@/lib/activity-log"
 import { getSession } from "@/lib/auth-utils"
 import { ensureMedicineSalesDiscountColumn } from "@/lib/medicine-sales"
+import { ensureInventoryStockMovementTable } from "@/lib/inventory-stock"
 
 function inventoryStatus(quantity: number, reorderLevel: number) {
   if (quantity <= 0) return "Out of Stock"
@@ -38,6 +39,7 @@ export async function POST(request: NextRequest) {
     if (items.some((item) => item.recordType === "medicine")) {
       await ensureMedicineSalesDiscountColumn()
     }
+    await ensureInventoryStockMovementTable()
 
     const session = await getSession()
     const soldBy = session?.name?.trim().slice(0, 150) || null
@@ -46,11 +48,11 @@ export async function POST(request: NextRequest) {
 
       for (const item of items) {
         if (item.recordType === "product") {
-          const updated = await tx.$queryRaw<Array<{ product_name: string; retail_price: unknown }>>`
+          const updated = await tx.$queryRaw<Array<{ product_name: string; retail_price: unknown; quantity: number }>>`
             UPDATE "public"."products"
             SET "quantity" = "quantity" - ${item.quantity}, "updated_at" = now()
             WHERE "product_id" = ${item.id} AND "quantity" >= ${item.quantity}
-            RETURNING "product_name", "retail_price"
+            RETURNING "product_name", "retail_price", "quantity"
           `
           if (!updated.length) {
             const existing = await tx.$queryRaw<Array<{ product_name: string; quantity: number }>>`
@@ -62,9 +64,15 @@ export async function POST(request: NextRequest) {
 
           const product = updated[0]
           const unitPrice = Number(product.retail_price)
-          await tx.$executeRaw`
+          const sale = await tx.$queryRaw<Array<{ product_sale_id: bigint }>>`
             INSERT INTO "public"."product_sales" ("product_id", "product_name", "quantity_sold", "unit_price", "total_amount", "sold_by", "discount_percent")
             VALUES (${item.id}, ${product.product_name}, ${item.quantity}, ${unitPrice}, ${unitPrice * item.quantity}, ${soldBy}, ${discountPercent})
+            RETURNING "product_sale_id"
+          `
+          await tx.$executeRaw`
+            INSERT INTO public.inventory_stock_movement
+              (record_type, record_id, movement_type, quantity, balance_after, remarks, recorded_by, source_type, source_id)
+            VALUES ('product', ${item.id}, 'stock-out', ${item.quantity}, ${product.quantity}, 'Patient purchase', ${soldBy}, 'product_sale', ${sale[0].product_sale_id})
           `
           soldItems.push({ name: product.product_name, quantity: item.quantity, recordType: "product" })
           continue
@@ -96,9 +104,15 @@ export async function POST(request: NextRequest) {
         }
 
         const unitPrice = Number(medicine.unit_price)
-        await tx.$executeRaw`
+        const sale = await tx.$queryRaw<Array<{ sale_id: number }>>`
           INSERT INTO medicine_sales (medicine_id, quantity_sold, unit_price, sold_by, discount_percent)
           VALUES (${item.id}, ${item.quantity}, ${unitPrice}, ${soldBy}, ${discountPercent})
+          RETURNING sale_id
+        `
+        await tx.$executeRaw`
+          INSERT INTO public.inventory_stock_movement
+            (record_type, record_id, movement_type, quantity, balance_after, remarks, recorded_by, source_type, source_id)
+          VALUES ('medicine', ${item.id}, 'stock-out', ${item.quantity}, ${remainingPieces}, 'Patient purchase', ${soldBy}, 'medicine_sale', ${sale[0].sale_id})
         `
         soldItems.push({ name: medicine.medicine_name, quantity: item.quantity, recordType: "medicine" })
       }

@@ -2,6 +2,7 @@
 
 import { ColumnDef } from "@tanstack/react-table"
 import { AlertTriangle, CheckCircle2, MoreHorizontal, PencilIcon, ShoppingCart, Trash2Icon } from "lucide-react"
+import Link from "next/link"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -70,7 +71,12 @@ export const columns: ColumnDef<MedicineRow>[] = [
 
       return (
         <div className="min-w-0">
-          <div className="truncate font-medium text-foreground">{name}</div>
+          <Link
+            href={`/admin/inventory/stock-card/${row.original.recordType ?? "medicine"}/${row.original.id.replace(/^product-/, "")}`}
+            className="truncate font-medium text-primary underline-offset-4 hover:underline"
+          >
+            {name}
+          </Link>
           <div className="text-xs text-muted-foreground">{sublabel}</div>
         </div>
       )
