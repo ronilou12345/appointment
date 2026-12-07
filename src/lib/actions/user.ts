@@ -9,6 +9,7 @@ import { logActivity } from "@/lib/activity-log"
 import { issueEmailVerificationToken } from "@/lib/email-verification"
 import { sendVerificationEmail } from "@/lib/verification-email"
 import { loopbackEquivalent, resolveOrigin } from "@/lib/google-oauth"
+import { hashPassword, verifyPassword } from "@/lib/password"
 
 type UserRole = "ADMIN" | "NURSE" | "PATIENT"
 type UserStatus = "ACTIVE" | "INACTIVE" | "SUSPENDED"
@@ -69,11 +70,11 @@ export async function updateUserProfileAction(formData: FormData) {
       select: { password: true },
     })
 
-    if (!existingUser || existingUser.password !== currentPassword) {
+    if (!existingUser || !(await verifyPassword(currentPassword, existingUser.password))) {
       return { success: false, error: "Current password does not match." }
     }
 
-    updateData.password = newPassword
+    updateData.password = await hashPassword(newPassword)
   }
 
   if (profileImage.startsWith("data:image/")) {
@@ -232,6 +233,7 @@ export async function createUserAction(formData: FormData) {
     const requestedStatus = normalizeStatus(status)
     const normalizedStatus = requestedStatus === "SUSPENDED" ? "SUSPENDED" : "INACTIVE"
     const displayName = fullName || email
+    const hashedPassword = await hashPassword(password)
 
     await prisma.$transaction(async (tx) => {
       await tx.user.create({
@@ -244,7 +246,7 @@ export async function createUserAction(formData: FormData) {
           status: normalizedStatus,
           designations: null,
           signature: signature || null,
-          password,
+          password: hashedPassword,
           profile_image: "",
           updatedAt: new Date(),
         },

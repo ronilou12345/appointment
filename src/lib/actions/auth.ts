@@ -9,6 +9,7 @@ import { getSession } from "@/lib/auth-utils"
 import { issueEmailVerificationToken } from "@/lib/email-verification"
 import { getVerificationSignupOutcome, sendVerificationEmail } from "@/lib/verification-email"
 import { loopbackEquivalent, resolveOrigin } from "@/lib/google-oauth"
+import { hashPassword, isPasswordHash, verifyPassword } from "@/lib/password"
 
 export async function loginUser(formData: FormData) {
   const email = formData.get("email")?.toString().trim().toLowerCase() ?? ""
@@ -32,8 +33,15 @@ export async function loginUser(formData: FormData) {
     return { success: false, error: "No account found with that email." }
   }
 
-  if (user.password !== password) {
+  if (!(await verifyPassword(password, user.password))) {
     return { success: false, error: "Invalid password." }
+  }
+
+  if (!isPasswordHash(user.password)) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { password: await hashPassword(password), updatedAt: new Date() },
+    })
   }
 
   if (user.status !== "ACTIVE") {
@@ -80,6 +88,7 @@ export async function registerUser(formData: FormData) {
 
   try {
     const userId = existing?.id ?? randomUUID()
+    const hashedPassword = await hashPassword(password)
     const headerList = await headers()
     const resolvedOrigin = resolveOrigin(headerList, "http://localhost:3000")
     const origin = loopbackEquivalent(resolvedOrigin) ?? resolvedOrigin
@@ -90,7 +99,7 @@ export async function registerUser(formData: FormData) {
         data: {
           name,
           address: address || null,
-          password,
+          password: hashedPassword,
           role: "PATIENT",
           status: "INACTIVE",
           updatedAt: new Date(),
@@ -106,7 +115,7 @@ export async function registerUser(formData: FormData) {
           role: "PATIENT",
           status: "INACTIVE",
           designations: null,
-          password,
+          password: hashedPassword,
           profile_image: "",
           updatedAt: new Date(),
         },

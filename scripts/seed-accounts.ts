@@ -1,6 +1,7 @@
 import "dotenv/config"
 import { randomUUID } from "node:crypto"
 import prisma from "../src/lib/prisma"
+import { hashPassword } from "../src/lib/password"
 
 const accounts = [
   {
@@ -28,11 +29,12 @@ const accounts = [
 
 async function main() {
   for (const account of accounts) {
+    const hashedPassword = await hashPassword(account.password)
     const user = await prisma.user.upsert({
       where: { email: account.email },
       update: {
         name: account.name,
-        password: account.password,
+        password: hashedPassword,
         role: account.role,
         status: "ACTIVE",
         profile_image: account.avatar,
@@ -42,7 +44,7 @@ async function main() {
         id: randomUUID(),
         email: account.email,
         name: account.name,
-        password: account.password,
+        password: hashedPassword,
         role: account.role,
         status: "ACTIVE",
         profile_image: account.avatar,

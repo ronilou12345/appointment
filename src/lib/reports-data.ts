@@ -29,8 +29,19 @@ export type AppointmentRecord = {
   type: string
   status: string
   date: string
+  dateKey: string
   time: string
   createdAt: string | null
+}
+
+export type MedicineSaleRecord = {
+  id: string
+  medicine: string
+  quantity: number
+  unitPrice: number
+  totalAmount: number
+  soldBy: string
+  date: string
 }
 
 export type ClinicalRecord = {
@@ -55,6 +66,7 @@ export type MedicineRecord = {
 
 export type ReportsData = {
   generatedAt: string
+  today: string
   users: {
     total: number
     clients: number
@@ -99,6 +111,9 @@ export type ReportsData = {
     expired: number
     records: MedicineRecord[]
   }
+  medicineSales: {
+    records: MedicineSaleRecord[]
+  }
   clinical: {
     soapNotes: number
     specialties: number
@@ -121,6 +136,15 @@ function endOfDay(date = new Date()) {
   const next = new Date(date)
   next.setHours(23, 59, 59, 999)
   return next
+}
+
+function dateKeyInManila(date: Date) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date)
 }
 
 function statusCount(rows: Array<{ label: string | null; count: number }>, match: string) {
@@ -185,6 +209,7 @@ export async function getReportsData(): Promise<ReportsData> {
     appointmentRecords,
     doctorRecords,
     medicineRecords,
+    medicineSaleRows,
     soapNoteRecords,
     vitalSignRecords,
   ] = await Promise.all([
@@ -287,6 +312,7 @@ export async function getReportsData(): Promise<ReportsData> {
             user: { select: { name: true } },
           },
         },
+        session_tbl: { select: { session_date: true, appointment_type: true } },
       },
     }),
     prisma.doctor.findMany({
@@ -309,6 +335,27 @@ export async function getReportsData(): Promise<ReportsData> {
       },
       orderBy: { created_at: "desc" },
     }),
+    prisma.$queryRaw<Array<{
+      id: string
+      medicine: string
+      quantity: number
+      unit_price: unknown
+      total_amount: unknown
+      sold_by: string | null
+      date: string
+    }>>`
+      SELECT
+        s.sale_id::text AS id,
+        COALESCE(i.medicine_name, 'Removed from inventory') AS medicine,
+        s.quantity_sold AS quantity,
+        s.unit_price,
+        s.total_amount,
+        s.sold_by,
+        to_char(s.sale_date, 'YYYY-MM-DD') AS date
+      FROM public.medicine_sales s
+      LEFT JOIN public.medicine_inventory i ON i.medicine_id = s.medicine_id
+      ORDER BY s.sale_date DESC
+    `,
     prisma.soap_notes.findMany({
       include: {
         appointment: {
@@ -358,15 +405,29 @@ export async function getReportsData(): Promise<ReportsData> {
     createdAt: user.createdAt ? formatDateTime(user.createdAt) : null,
   }))
 
-  const mappedAppointments: AppointmentRecord[] = appointmentRecords.map((row) => ({
-    id: row.appointment_id,
-    patient: row.user?.name ?? "Unknown patient",
-    doctor: row.doctor?.user?.name || [row.doctor?.first_name, row.doctor?.last_name].filter(Boolean).join(" ") || "Unknown doctor",
-    type: row.appointment_type ?? "General Consultation",
-    status: normalizeStatus(row.appointment_status),
-    date: row.appointment_date ? new Date(row.appointment_date).toLocaleDateString("en-PH", { timeZone: "Asia/Manila" }) : "—",
-    time: row.appointment_time ? new Date(`1970-01-01T${new Date(row.appointment_time).toISOString().slice(11, 19)}Z`).toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Manila" }) : "—",
-    createdAt: row.created_at ? formatDateTime(row.created_at) : null,
+  const mappedAppointments: AppointmentRecord[] = appointmentRecords.map((row) => {
+    const appointmentDate = row.appointment_date ?? row.session_tbl?.session_date ?? null
+    return {
+      id: row.appointment_id,
+      patient: row.user?.name ?? "Unknown patient",
+      doctor: row.doctor?.user?.name || [row.doctor?.first_name, row.doctor?.last_name].filter(Boolean).join(" ") || "Unknown doctor",
+      type: row.appointment_type ?? row.session_tbl?.appointment_type ?? "General Consultation",
+      status: normalizeStatus(row.appointment_status),
+      date: appointmentDate ? appointmentDate.toLocaleDateString("en-PH", { timeZone: "Asia/Manila" }) : "—",
+      dateKey: appointmentDate?.toISOString().slice(0, 10) ?? "",
+      time: row.appointment_time ? new Date(`1970-01-01T${new Date(row.appointment_time).toISOString().slice(11, 19)}Z`).toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Manila" }) : "—",
+      createdAt: row.created_at ? formatDateTime(row.created_at) : null,
+    }
+  })
+
+  const mappedMedicineSales: MedicineSaleRecord[] = medicineSaleRows.map((sale) => ({
+    id: sale.id,
+    medicine: sale.medicine,
+    quantity: Number(sale.quantity),
+    unitPrice: Number(sale.unit_price),
+    totalAmount: Number(sale.total_amount ?? Number(sale.unit_price) * Number(sale.quantity)),
+    soldBy: sale.sold_by ?? "—",
+    date: sale.date,
   }))
 
   const mappedDoctorRecords: UserRecord[] = doctorRecords.map((doctor) => ({
@@ -411,6 +472,7 @@ export async function getReportsData(): Promise<ReportsData> {
 
   return {
     generatedAt: new Date().toISOString(),
+    today: dateKeyInManila(new Date()),
     users: {
       total: usersByRole.reduce((sum, row) => sum + row._count.id, 0),
       clients: roleCount("PATIENT"),
@@ -477,6 +539,9 @@ export async function getReportsData(): Promise<ReportsData> {
       outOfStock,
       expired: expiredMedicines,
       records: mappedMedicineRecords,
+    },
+    medicineSales: {
+      records: mappedMedicineSales,
     },
     clinical: {
       soapNotes,

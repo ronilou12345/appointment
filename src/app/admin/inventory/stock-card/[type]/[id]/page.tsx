@@ -18,6 +18,7 @@ type MovementQueryRow = {
   quantity: number
   balance_after: number
   remarks: string
+  source_type: string | null
   created_at: Date
 }
 
@@ -89,7 +90,7 @@ export default async function StockCardPage({ params }: Props) {
     `
 
     movements = await prisma.$queryRaw<MovementQueryRow[]>`
-      SELECT m.movement_id, m.record_id, m.movement_type, m.quantity, m.balance_after, m.remarks, m.created_at
+      SELECT m.movement_id, m.record_id, m.movement_type, m.quantity, m.balance_after, m.remarks, m.source_type, m.created_at
       FROM public.inventory_stock_movement m
       INNER JOIN public.medicine_inventory i ON i.medicine_id = m.record_id
       WHERE m.record_type = 'medicine'
@@ -130,7 +131,7 @@ export default async function StockCardPage({ params }: Props) {
     `
 
     movements = await prisma.$queryRaw<MovementQueryRow[]>`
-      SELECT movement_id, record_id, movement_type, quantity, balance_after, remarks, created_at
+      SELECT movement_id, record_id, movement_type, quantity, balance_after, remarks, source_type, created_at
       FROM public.inventory_stock_movement
       WHERE record_type = 'product' AND record_id = ${id}
       ORDER BY created_at DESC, movement_id DESC
@@ -141,7 +142,11 @@ export default async function StockCardPage({ params }: Props) {
     ...movements.map((movement) => ({
       id: String(movement.movement_id),
       date: movement.created_at.toISOString(),
-      transaction: movement.movement_type === "stock-in" ? "Stock-In" as const : "Stock-Out" as const,
+      transaction: movement.movement_type === "stock-in"
+        ? "Stock-In" as const
+        : movement.source_type === "medicine_sale" || movement.source_type === "product_sale"
+          ? "Sale" as const
+          : "Stock-Out" as const,
       quantity: Number(movement.quantity),
       balance: recordType === "medicine" && groupedMedicineCount > 1
         ? null
@@ -151,7 +156,7 @@ export default async function StockCardPage({ params }: Props) {
     ...legacySales.map((sale) => ({
       id: `legacy-sale-${sale.id}`,
       date: sale.date.toISOString(),
-      transaction: "Stock-Out" as const,
+      transaction: "Sale" as const,
       quantity: Number(sale.quantity),
       balance: null,
       remarks: "Patient purchase",
@@ -164,6 +169,7 @@ export default async function StockCardPage({ params }: Props) {
   const stockOut = movements
     .filter((movement) => movement.movement_type === "stock-out")
     .reduce((sum, movement) => sum + Number(movement.quantity), 0)
+    + legacySales.reduce((sum, sale) => sum + Number(sale.quantity), 0)
 
   return (
     <main className="mx-auto w-full max-w-7xl space-y-6 p-4 md:p-8">
@@ -200,7 +206,7 @@ export default async function StockCardPage({ params }: Props) {
           <h2 className="mb-3 text-lg font-bold">Stock Summary</h2>
           <div className="space-y-3 text-sm">
             <p className="flex items-center gap-3"><ArrowUp className="size-5 text-emerald-600" />Recorded Stock-In: <strong>{stockIn}</strong></p>
-            <p className="flex items-center gap-3"><ArrowDown className="size-5 text-rose-600" />Stock-Out: <strong>{stockOut}</strong></p>
+            <p className="flex items-center gap-3"><ArrowDown className="size-5 text-rose-600" />Stock-Out (including sales): <strong>{stockOut}</strong></p>
             <p className="flex items-center gap-3"><Box className="size-5 text-primary" />Current Balance: <strong>{item.stock}</strong></p>
           </div>
         </div>

@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import {
   Activity,
   CalendarDays,
@@ -68,30 +68,126 @@ function percent(part: number, total: number) {
   return `${Math.round((part / total) * 100)}%`
 }
 
-function CountTable({ rows, labelHeader, empty }: { rows: NamedCount[]; labelHeader: string; empty: string }) {
-  if (!rows.length) {
-    return <p className="text-sm text-muted-foreground">{empty}</p>
-  }
+type ReportTableColumn<T> = {
+  label: string
+  alignRight?: boolean
+  render: (row: T) => ReactNode
+}
+
+function PaginatedTable<T>({
+  rows,
+  columns,
+  getRowKey,
+  empty,
+}: {
+  rows: T[]
+  columns: ReportTableColumn<T>[]
+  getRowKey: (row: T, index: number) => string | number
+  empty: string
+}) {
+  const [pageSize, setPageSize] = useState(10)
+  const [pageIndex, setPageIndex] = useState(0)
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize))
+  const currentPage = Math.min(pageIndex, pageCount - 1)
+  const firstRowIndex = currentPage * pageSize
+  const pageRows = rows.slice(firstRowIndex, firstRowIndex + pageSize)
 
   return (
-    <div className="overflow-hidden rounded-xl border border-border/60">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/40 text-left text-muted-foreground">
-          <tr>
-            <th className="px-4 py-2 font-medium">{labelHeader}</th>
-            <th className="px-4 py-2 font-medium text-right">Count</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => (
-            <tr key={`${row.label}-${index}`} className="border-t border-border/60">
-              <td className="px-4 py-2">{row.label || "—"}</td>
-              <td className="px-4 py-2 text-right font-medium">{formatNumber(row.count)}</td>
+    <div className="space-y-3">
+      <div className="overflow-x-auto rounded-xl border border-border/60">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/40 text-left text-muted-foreground">
+            <tr>
+              {columns.map((column) => (
+                <th
+                  key={column.label}
+                  className={`px-4 py-2 font-medium ${column.alignRight ? "text-right" : ""}`}
+                >
+                  {column.label}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {pageRows.length ? (
+              pageRows.map((row, index) => (
+                <tr key={getRowKey(row, firstRowIndex + index)} className="border-t border-border/60">
+                  {columns.map((column) => (
+                    <td
+                      key={column.label}
+                      className={`px-4 py-2 ${column.alignRight ? "text-right" : ""}`}
+                    >
+                      {column.render(row)}
+                    </td>
+                  ))}
+                </tr>
+              ))
+            ) : (
+              <tr>
+                <td colSpan={columns.length} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  {empty}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex flex-col gap-2 text-sm sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-muted-foreground">
+          Showing {rows.length ? firstRowIndex + 1 : 0}–{Math.min(firstRowIndex + pageSize, rows.length)} of {formatNumber(rows.length)}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-muted-foreground">
+            Rows per page
+            <select
+              value={pageSize}
+              onChange={(event) => {
+                setPageSize(Number(event.target.value))
+                setPageIndex(0)
+              }}
+              className="rounded-md border border-border bg-background px-2 py-1 text-foreground"
+            >
+              {[5, 10, 20].map((size) => (
+                <option key={size} value={size}>{size}</option>
+              ))}
+            </select>
+          </label>
+          <span className="text-muted-foreground">Page {currentPage + 1} of {pageCount}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={currentPage === 0}
+            onClick={() => setPageIndex(currentPage - 1)}
+          >
+            Previous
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={currentPage >= pageCount - 1}
+            onClick={() => setPageIndex(currentPage + 1)}
+          >
+            Next
+          </Button>
+        </div>
+      </div>
     </div>
+  )
+}
+
+function CountTable({ rows, labelHeader, empty }: { rows: NamedCount[]; labelHeader: string; empty: string }) {
+  return (
+    <PaginatedTable
+      rows={rows}
+      columns={[
+        { label: labelHeader, render: (row) => row.label || "—" },
+        { label: "Count", alignRight: true, render: (row) => <span className="font-medium">{formatNumber(row.count)}</span> },
+      ]}
+      getRowKey={(row, index) => `${row.label}-${index}`}
+      empty={empty}
+    />
   )
 }
 
@@ -131,6 +227,8 @@ export function ReportsClient({ data }: { data: ReportsData }) {
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState("all")
   const [typeFilter, setTypeFilter] = useState("all")
+  const [checkupDate, setCheckupDate] = useState(data.today)
+  const [salesDate, setSalesDate] = useState(data.today)
 
   const activeView = views.find((view) => view.key === activeKey) ?? views[0]
   const updatedAt = new Date(data.generatedAt).toLocaleString("en-PH", {
@@ -200,6 +298,20 @@ export function ReportsClient({ data }: { data: ReportsData }) {
       return matchesSearch && matchesStatus && matchesType
     })
   }, [getListRows, search, statusFilter, typeFilter])
+
+  const checkupsOnDate = useMemo(
+    () => data.appointments.records.filter(
+      (record) => record.dateKey === checkupDate && record.status.toLowerCase() === "completed",
+    ),
+    [data.appointments.records, checkupDate],
+  )
+
+  const medicineSalesOnDate = useMemo(
+    () => data.medicineSales.records.filter((record) => record.date === salesDate),
+    [data.medicineSales.records, salesDate],
+  )
+  const medicinesSoldOnDate = medicineSalesOnDate.reduce((total, sale) => total + sale.quantity, 0)
+  const salesAmountOnDate = medicineSalesOnDate.reduce((total, sale) => total + sale.totalAmount, 0)
 
   const highlights =
     activeKey === "appointments"
@@ -435,6 +547,35 @@ export function ReportsClient({ data }: { data: ReportsData }) {
                       <p className="mt-1 text-sm text-muted-foreground">{formatNumber(data.appointments.cancelled)} cancelled</p>
                     </div>
                   </div>
+                  <div className="rounded-xl border border-border/60 bg-card p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <h3 className="font-semibold">Patients checked up on a selected date</h3>
+                        <p className="text-sm text-muted-foreground">Completed appointments for the selected day</p>
+                      </div>
+                      <Input
+                        type="date"
+                        value={checkupDate}
+                        onChange={(event) => setCheckupDate(event.target.value)}
+                        aria-label="Select check-up date"
+                        className="sm:w-48"
+                      />
+                    </div>
+                    <p className="my-3 text-sm text-muted-foreground">
+                      Completed check-ups: <strong className="text-foreground">{formatNumber(checkupsOnDate.length)}</strong>
+                    </p>
+                    <PaginatedTable
+                      rows={checkupsOnDate}
+                      columns={[
+                        { label: "Patient", render: (record) => <span className="font-medium">{record.patient}</span> },
+                        { label: "Doctor", render: (record) => record.doctor },
+                        { label: "Check-up type", render: (record) => record.type },
+                        { label: "Time", render: (record) => record.time },
+                      ]}
+                      getRowKey={(record) => record.id}
+                      empty="No completed check-ups found for this date."
+                    />
+                  </div>
                   <CountTable rows={data.appointments.byStatus} labelHeader="Status" empty="No appointment records yet." />
                   <CountTable rows={data.appointments.byType} labelHeader="Visit type" empty="No appointment types recorded yet." />
                 </div>
@@ -460,32 +601,17 @@ export function ReportsClient({ data }: { data: ReportsData }) {
                       <p className="mt-1 text-sm text-muted-foreground">{formatNumber(data.doctors.sessions)} sessions overall</p>
                     </div>
                   </div>
-                  {data.doctors.performance.length ? (
-                    <div className="overflow-hidden rounded-xl border border-border/60">
-                      <table className="w-full text-sm">
-                        <thead className="bg-muted/40 text-left text-muted-foreground">
-                          <tr>
-                            <th className="px-4 py-2 font-medium">Doctor</th>
-                            <th className="px-4 py-2 font-medium text-right">Appointments</th>
-                            <th className="px-4 py-2 font-medium text-right">Completed</th>
-                            <th className="px-4 py-2 font-medium text-right">Sessions</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {data.doctors.performance.map((doctor) => (
-                            <tr key={doctor.id} className="border-t border-border/60">
-                              <td className="px-4 py-2 font-medium">{doctor.name}</td>
-                              <td className="px-4 py-2 text-right">{formatNumber(doctor.appointments)}</td>
-                              <td className="px-4 py-2 text-right">{formatNumber(doctor.completed)}</td>
-                              <td className="px-4 py-2 text-right">{formatNumber(doctor.sessions)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">No doctor records yet.</p>
-                  )}
+                  <PaginatedTable
+                    rows={data.doctors.performance}
+                    columns={[
+                      { label: "Doctor", render: (doctor) => <span className="font-medium">{doctor.name}</span> },
+                      { label: "Appointments", alignRight: true, render: (doctor) => formatNumber(doctor.appointments) },
+                      { label: "Completed", alignRight: true, render: (doctor) => formatNumber(doctor.completed) },
+                      { label: "Sessions", alignRight: true, render: (doctor) => formatNumber(doctor.sessions) },
+                    ]}
+                    getRowKey={(doctor) => doctor.id}
+                    empty="No doctor records yet."
+                  />
                 </div>
               ) : null}
 
@@ -533,6 +659,57 @@ export function ReportsClient({ data }: { data: ReportsData }) {
                       <p className="mt-1 text-sm text-muted-foreground">Share of items still in stock</p>
                     </div>
                   </div>
+                  <div className="rounded-xl border border-border/60 bg-card p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <h3 className="font-semibold">Daily medicine sales</h3>
+                        <p className="text-sm text-muted-foreground">Select a date to review medicines sold</p>
+                      </div>
+                      <Input
+                        type="date"
+                        value={salesDate}
+                        onChange={(event) => setSalesDate(event.target.value)}
+                        aria-label="Select medicine sales date"
+                        className="sm:w-48"
+                      />
+                    </div>
+                    <div className="my-4 grid gap-3 sm:grid-cols-3">
+                      <div className="rounded-lg bg-muted/40 p-3">
+                        <p className="text-sm text-muted-foreground">Units sold</p>
+                        <p className="text-xl font-semibold">{formatNumber(medicinesSoldOnDate)}</p>
+                      </div>
+                      <div className="rounded-lg bg-muted/40 p-3">
+                        <p className="text-sm text-muted-foreground">Sales transactions</p>
+                        <p className="text-xl font-semibold">{formatNumber(medicineSalesOnDate.length)}</p>
+                      </div>
+                      <div className="rounded-lg bg-muted/40 p-3">
+                        <p className="text-sm text-muted-foreground">Total sales</p>
+                        <p className="text-xl font-semibold">
+                          {salesAmountOnDate.toLocaleString("en-PH", { style: "currency", currency: "PHP" })}
+                        </p>
+                      </div>
+                    </div>
+                    <PaginatedTable
+                      rows={medicineSalesOnDate}
+                      columns={[
+                        { label: "Medicine", render: (sale) => <span className="font-medium">{sale.medicine}</span> },
+                        { label: "Quantity sold", alignRight: true, render: (sale) => formatNumber(sale.quantity) },
+                        {
+                          label: "Unit price",
+                          alignRight: true,
+                          render: (sale) => sale.unitPrice.toLocaleString("en-PH", { style: "currency", currency: "PHP" }),
+                        },
+                        {
+                          label: "Total",
+                          alignRight: true,
+                          render: (sale) => sale.totalAmount.toLocaleString("en-PH", { style: "currency", currency: "PHP" }),
+                        },
+                        { label: "Sold by", render: (sale) => sale.soldBy },
+                      ]}
+                      getRowKey={(sale) => sale.id}
+                      empty="No medicine sales found for this date."
+                    />
+                  </div>
                   <CountTable
                     rows={[
                       { label: "In stock", count: data.medicine.inStock },
@@ -547,113 +724,95 @@ export function ReportsClient({ data }: { data: ReportsData }) {
               ) : null}
 
               {activeKey === "users" || activeKey === "clients" || activeKey === "clinical" ? (
-                <div className="overflow-hidden rounded-xl border border-border/60">
-                  <table className="w-full text-sm">
-                    <thead className="bg-muted/40 text-left text-muted-foreground">
-                      <tr>
-                        <th className="px-4 py-2 font-medium">{activeKey === "clinical" ? "Record" : "Name"}</th>
-                        <th className="px-4 py-2 font-medium">{activeKey === "clinical" ? "Patient" : "Email"}</th>
-                        <th className="px-4 py-2 font-medium">Status</th>
-                        <th className="px-4 py-2 font-medium text-right">Details</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredRows.length ? (
-                        filteredRows.map((row, index) => (
-                          <tr key={`${activeKey}-${row.id ?? index}`} className="border-t border-border/60">
-                            <td className="px-4 py-2 font-medium">
-                              {activeKey === "clinical"
-                                ? String(row["summary"] ?? row["kind"] ?? "Clinical record")
-                                : String(row["name"] ?? row["patient"] ?? "—")}
-                            </td>
-                            <td className="px-4 py-2">
-                              {activeKey === "clinical"
-                                ? String(row["patient"] ?? "—")
-                                : String(row["email"] ?? row["doctor"] ?? "—")}
-                            </td>
-                            <td className="px-4 py-2">
-                              <span className="inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-xs capitalize">
-                                {String(row["status"] ?? row["kind"] ?? "Active").toLowerCase()}
-                              </span>
-                            </td>
-                            <td className="px-4 py-2 text-right text-muted-foreground">
-                              {activeKey === "clinical"
-                                ? String(row["date"] ?? "—")
-                                : String(row["role"] ?? row["type"] ?? "—")}
-                            </td>
-                          </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td colSpan={4} className="px-4 py-8 text-center text-sm text-muted-foreground">
-                            No records match your search or filters.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                <PaginatedTable
+                  rows={filteredRows}
+                  columns={[
+                    {
+                      label: activeKey === "clinical" ? "Record" : "Name",
+                      render: (row) => (
+                        <span className="font-medium">
+                          {activeKey === "clinical"
+                            ? String(row["summary"] ?? row["kind"] ?? "Clinical record")
+                            : String(row["name"] ?? row["patient"] ?? "—")}
+                        </span>
+                      ),
+                    },
+                    {
+                      label: activeKey === "clinical" ? "Patient" : "Email",
+                      render: (row) => activeKey === "clinical"
+                        ? String(row["patient"] ?? "—")
+                        : String(row["email"] ?? row["doctor"] ?? "—"),
+                    },
+                    {
+                      label: "Status",
+                      render: (row) => (
+                        <span className="inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-xs capitalize">
+                          {String(row["status"] ?? row["kind"] ?? "Active").toLowerCase()}
+                        </span>
+                      ),
+                    },
+                    {
+                      label: "Details",
+                      alignRight: true,
+                      render: (row) => (
+                        <span className="text-muted-foreground">
+                          {activeKey === "clinical"
+                            ? String(row["date"] ?? "—")
+                            : String(row["role"] ?? row["type"] ?? "—")}
+                        </span>
+                      ),
+                    },
+                  ]}
+                  getRowKey={(row, index) => `${activeKey}-${row.id ?? index}`}
+                  empty="No records match your search or filters."
+                />
               ) : null}
 
               {activeKey === "appointments" || activeKey === "doctors" || activeKey === "patients" || activeKey === "medicine" ? (
-                <div className="overflow-hidden rounded-xl border border-border/60">
-                  <table className="w-full text-sm">
-                    <thead className="bg-muted/40 text-left text-muted-foreground">
-                      <tr>
-                        <th className="px-4 py-2 font-medium">{activeKey === "medicine" ? "Medicine" : activeKey === "appointments" ? "Patient" : activeKey === "doctors" ? "Doctor" : "Patient"}</th>
-                        <th className="px-4 py-2 font-medium">{activeKey === "medicine" ? "Category" : activeKey === "appointments" ? "Doctor" : activeKey === "doctors" ? "Email" : "Gender"}</th>
-                        <th className="px-4 py-2 font-medium">{activeKey === "medicine" ? "Stock" : activeKey === "appointments" ? "Status" : activeKey === "doctors" ? "Status" : "Status"}</th>
-                        <th className="px-4 py-2 font-medium text-right">{activeKey === "medicine" ? "Expiry" : activeKey === "appointments" ? "Date" : activeKey === "doctors" ? "Sessions" : "Visits"}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredRows.length ? (
-                        filteredRows.map((row, index) => (
-                          <tr key={`${activeKey}-${row.id ?? index}`} className="border-t border-border/60">
-                            <td className="px-4 py-2 font-medium">
-                              {activeKey === "medicine"
-                                ? String(row["name"] ?? "—")
-                                : activeKey === "appointments"
-                                  ? String(row["patient"] ?? "—")
-                                  : activeKey === "doctors"
-                                    ? String(row["name"] ?? "—")
-                                    : String(row["name"] ?? "—")}
-                            </td>
-                            <td className="px-4 py-2">
-                              {activeKey === "medicine"
-                                ? String(row["category"] ?? "—")
-                                : activeKey === "appointments"
-                                  ? String(row["doctor"] ?? "—")
-                                  : activeKey === "doctors"
-                                    ? String(row["email"] ?? "—")
-                                    : String(row["email"] ?? "—")}
-                            </td>
-                            <td className="px-4 py-2">
-                              <span className="inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-xs capitalize">
-                                {String(row["status"] ?? row["type"] ?? "active").toLowerCase()}
-                              </span>
-                            </td>
-                            <td className="px-4 py-2 text-right text-muted-foreground">
-                              {activeKey === "medicine"
-                                ? String(row["expiryDate"] ?? "—")
-                                : activeKey === "appointments"
-                                  ? String(row["date"] ?? "—")
-                                  : activeKey === "doctors"
-                                    ? String(row["createdAt"] ?? "—")
-                                    : String(row["createdAt"] ?? "—")}
-                            </td>
-                          </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td colSpan={4} className="px-4 py-8 text-center text-sm text-muted-foreground">
-                            No records match your search or filters.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                <PaginatedTable
+                  rows={filteredRows}
+                  columns={[
+                    {
+                      label: activeKey === "medicine" ? "Medicine" : activeKey === "doctors" ? "Doctor" : "Patient",
+                      render: (row) => (
+                        <span className="font-medium">
+                          {activeKey === "appointments"
+                            ? String(row["patient"] ?? "—")
+                            : String(row["name"] ?? "—")}
+                        </span>
+                      ),
+                    },
+                    {
+                      label: activeKey === "medicine" ? "Category" : activeKey === "appointments" ? "Doctor" : activeKey === "doctors" ? "Email" : "Gender",
+                      render: (row) => activeKey === "medicine"
+                        ? String(row["category"] ?? "—")
+                        : activeKey === "appointments"
+                          ? String(row["doctor"] ?? "—")
+                          : activeKey === "patients"
+                            ? String(row["gender"] ?? "—")
+                            : String(row["email"] ?? "—"),
+                    },
+                    {
+                      label: "Status",
+                      render: (row) => (
+                        <span className="inline-flex rounded-full border border-border bg-muted px-2 py-0.5 text-xs capitalize">
+                          {String(row["status"] ?? row["type"] ?? "active").toLowerCase()}
+                        </span>
+                      ),
+                    },
+                    {
+                      label: activeKey === "medicine" ? "Expiry" : activeKey === "appointments" ? "Date" : activeKey === "doctors" ? "Sessions" : "Visits",
+                      alignRight: true,
+                      render: (row) => activeKey === "medicine"
+                        ? String(row["expiryDate"] ?? "—")
+                        : activeKey === "appointments"
+                          ? String(row["date"] ?? "—")
+                          : String(row["createdAt"] ?? "—"),
+                    },
+                  ]}
+                  getRowKey={(row, index) => `${activeKey}-${row.id ?? index}`}
+                  empty="No records match your search or filters."
+                />
               ) : null}
             </div>
 

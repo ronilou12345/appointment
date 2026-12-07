@@ -3,6 +3,7 @@ import { createUserAction } from "@/lib/actions/user"
 import prisma from "@/lib/prisma"
 import { resolveProfileAvatar, saveProfileImageFile, updateUserProfileImage } from "@/lib/profile-image"
 import { logCurrentUserActivity } from "@/lib/activity-log"
+import { hashPassword } from "@/lib/password"
 
 function normalizeRole(value: string | null) {
   const role = (value ?? "PATIENT").toString().trim().toUpperCase()
@@ -156,6 +157,9 @@ export async function PATCH(request: NextRequest) {
     const boardCertifications = String(body?.boardCertifications ?? "").trim()
     const signature = typeof body?.signature === "string" ? body.signature.trim() : undefined
     const password = String(body?.password ?? "").trim()
+    if (password && password.length < 8) {
+      return NextResponse.json({ success: false, error: "Password must be at least 8 characters long." }, { status: 400 })
+    }
     const designationsRaw = body?.designations
     const designations = Array.isArray(designationsRaw)
       ? JSON.stringify(designationsRaw)
@@ -172,6 +176,7 @@ export async function PATCH(request: NextRequest) {
     const middleName = hasExplicitNameParts
       ? String(body?.middleName ?? "").trim()
       : nameParts.length > 2 ? nameParts.slice(1, -1).join(" ") : ""
+    const hashedPassword = password ? await hashPassword(password) : null
 
     await prisma.$transaction(async (tx) => {
       const updateData: Record<string, unknown> = {
@@ -192,7 +197,7 @@ export async function PATCH(request: NextRequest) {
       }
 
       if (password) {
-        updateData.password = password
+        updateData.password = hashedPassword
       }
 
       await tx.user.update({

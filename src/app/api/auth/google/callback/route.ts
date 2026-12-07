@@ -11,6 +11,7 @@ import { getDashboardPath } from "@/lib/user-role"
 import { isRemoteProfileImage, saveRemoteProfileImage } from "@/lib/profile-image"
 import { logActivity } from "@/lib/activity-log"
 import { ensureGoogleCreatedColumn } from "@/lib/google-account"
+import { hashPassword } from "@/lib/password"
 
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7
 
@@ -90,6 +91,7 @@ export async function GET(request: NextRequest) {
         })
       }
     } else {
+      const unusablePasswordHash = await hashPassword(randomBytes(32).toString("hex"))
       await prisma.$transaction(async (tx) => {
         await tx.user.create({
           data: {
@@ -100,7 +102,7 @@ export async function GET(request: NextRequest) {
             status: "ACTIVE",
             designations: null,
             // Google-only accounts get an unusable password so email sign-in stays closed.
-            password: randomBytes(32).toString("hex"),
+            password: unusablePasswordHash,
             profile_image: storedPhoto,
             updatedAt: new Date(),
           },

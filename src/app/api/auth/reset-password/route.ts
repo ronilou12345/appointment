@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { consumePasswordResetCode } from "@/lib/password-reset"
+import { hashPassword } from "@/lib/password"
 
 export async function POST(request: NextRequest) {
   try {
@@ -50,7 +51,7 @@ export async function POST(request: NextRequest) {
 
     await prisma.user.update({
       where: { id: user.id },
-      data: { password, updatedAt: new Date() },
+      data: { password: await hashPassword(password), updatedAt: new Date() },
     })
 
     return NextResponse.json({ success: true })

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { cookies } from "next/headers"
 import prisma from "@/lib/prisma"
+import { verifyPassword } from "@/lib/password"
 
 export async function POST(req: Request) {
   try {
@@ -14,7 +15,7 @@ export async function POST(req: Request) {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { password: true } })
     if (!user) return NextResponse.json({ success: false, error: "User not found" }, { status: 404 })
 
-    const match = user.password === password
+    const match = await verifyPassword(password, user.password)
 
     return NextResponse.json({ success: true, match })
   } catch (err) {
