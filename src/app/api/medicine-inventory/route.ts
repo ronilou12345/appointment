@@ -51,8 +51,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: "Product name is required" }, { status: 400 })
       }
 
-      await prisma.$transaction(async (tx) => {
-        const created = await tx.$queryRaw<Array<{ product_id: bigint }>>`
+      const created = await prisma.$transaction(async (tx) => {
+        const insertedProducts = await tx.$queryRaw<Array<{ product_id: bigint }>>`
           INSERT INTO "public"."products" ("product_name", "quantity", "unit_type", "expiration_date", "retail_price", "milligram")
           VALUES (${payload.productName}, ${payload.pieces}, ${payload.productUnitType}, ${payload.productExpirationDate}, ${payload.retailPrice}, ${payload.milligram})
           RETURNING "product_id"
@@ -62,12 +62,19 @@ export async function POST(request: NextRequest) {
           await tx.$executeRaw`
             INSERT INTO public.inventory_stock_movement
               (record_type, record_id, movement_type, quantity, balance_after, remarks, recorded_by)
-            VALUES ('product', ${created[0].product_id}, 'stock-in', ${payload.pieces}, ${payload.pieces}, 'Opening stock', ${recordedBy})
+            VALUES ('product', ${insertedProducts[0].product_id}, 'stock-in', ${payload.pieces}, ${payload.pieces}, 'Opening stock', ${recordedBy})
           `
         }
+        return insertedProducts[0]
       })
 
-      await logCurrentUserActivity("Added product", payload.productName, { type: "product" })
+      await logCurrentUserActivity(
+        payload.pieces > 0 ? "Stock In" : "Added product",
+        payload.pieces > 0
+          ? `Added ${payload.pieces} ${payload.productUnitType} of ${payload.productName} to stock (opening stock).`
+          : `${payload.productName} added with no opening stock.`,
+        { type: "product", id: String(created.product_id) },
+      )
       return NextResponse.json({ success: true })
     }
 
@@ -103,7 +110,13 @@ export async function POST(request: NextRequest) {
       return medicine
     })
 
-    await logCurrentUserActivity("Added medicine", payload.medicineName, { type: "medicine", id: created.medicine_id })
+    await logCurrentUserActivity(
+      payload.pieces > 0 ? "Stock In" : "Added medicine",
+      payload.pieces > 0
+        ? `Added ${payload.pieces} pieces of ${payload.medicineName} to stock (opening stock).`
+        : `${payload.medicineName} added with no opening stock.`,
+      { type: "medicine", id: created.medicine_id },
+    )
 
     return NextResponse.json({ success: true, medicine: created })
   } catch (error) {
@@ -154,13 +167,19 @@ export async function PATCH(request: NextRequest) {
             VALUES ('product', ${productId}, ${difference > 0 ? "stock-in" : "stock-out"}, ${Math.abs(difference)}, ${rows[0].quantity}, 'Stock adjusted during inventory edit', ${recordedBy})
           `
         }
-        return rows[0]
+        return { difference }
       })
       if (!updated) {
         return NextResponse.json({ success: false, error: "Product not found" }, { status: 404 })
       }
 
-      await logCurrentUserActivity("Updated product", payload.productName, { type: "product", id: productId })
+      const stockAction = updated.difference > 0 ? "Stock In" : updated.difference < 0 ? "Stock Out" : "Updated product"
+      const stockDetails = updated.difference > 0
+        ? `Added ${updated.difference} ${payload.productUnitType} of ${payload.productName} to stock (inventory adjustment).`
+        : updated.difference < 0
+          ? `Removed ${Math.abs(updated.difference)} ${payload.productUnitType} of ${payload.productName} from stock (inventory adjustment).`
+          : payload.productName
+      await logCurrentUserActivity(stockAction, stockDetails, { type: "product", id: productId })
       return NextResponse.json({ success: true })
     }
 
@@ -198,12 +217,18 @@ export async function PATCH(request: NextRequest) {
           VALUES ('medicine', ${id}, ${difference > 0 ? "stock-in" : "stock-out"}, ${Math.abs(difference)}, ${payload.pieces}, 'Stock adjusted during inventory edit', ${recordedBy})
         `
       }
-      return medicine
+      return { medicine, difference: current ? difference : 0 }
     })
 
-    await logCurrentUserActivity("Updated medicine", payload.medicineName, { type: "medicine", id })
+    const stockAction = updated.difference > 0 ? "Stock In" : updated.difference < 0 ? "Stock Out" : "Updated medicine"
+    const stockDetails = updated.difference > 0
+      ? `Added ${updated.difference} pieces of ${payload.medicineName} to stock (inventory adjustment).`
+      : updated.difference < 0
+        ? `Removed ${Math.abs(updated.difference)} pieces of ${payload.medicineName} from stock (inventory adjustment).`
+        : payload.medicineName
+    await logCurrentUserActivity(stockAction, stockDetails, { type: "medicine", id })
 
-    return NextResponse.json({ success: true, medicine: updated })
+    return NextResponse.json({ success: true, medicine: updated.medicine })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return NextResponse.json({ success: false, error: message }, { status: 500 })

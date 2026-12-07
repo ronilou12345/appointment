@@ -121,8 +121,10 @@ export async function POST(request: NextRequest) {
     })
 
     await logCurrentUserActivity(
-      "Checked out inventory",
-      checkedOut.map((item) => `${item.quantity}× ${item.name}`).join(", "),
+      "Stock Out",
+      `Patient purchase: ${checkedOut.map((item) =>
+        `${item.quantity} ${item.recordType === "medicine" ? "pieces of medicine" : "product units"} of ${item.name}`,
+      ).join("; ")}.`,
       { type: "inventory" },
     )
 
